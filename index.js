@@ -1,14 +1,14 @@
-const core = require('@actions/core');
-const github = require('@actions/github');
+import * as core from '@actions/core';
+import * as github from '@actions/github';
 
 // most @actions toolkit packages have async methods
 async function run() {
     try {
         // Get the configuration options
         const token = core.getInput('repo-token', { required: true });
-        const bugfix = core.getInput('bugfix-labels').split(',');
-        const minor = core.getInput('minor-labels').split(',');
-        const major = core.getInput('major-labels').split(',');
+        const bugfix = getLabelList('bugfix-labels');
+        const minor = getLabelList('minor-labels');
+        const major = getLabelList('major-labels');
         const fallback = core.getInput('fallback');
 
         const context = github.context;
@@ -34,6 +34,8 @@ async function run() {
         const valid_fallbacks = ['', 'bugfix', 'minor', 'major']
         if (fallback !== undefined && !valid_fallbacks.includes(fallback)) {
             core.setFailed('Invalid "fallback"; has to be "bugfix", "minor", "major" or unset!');
+            core.setOutput('milestone', '-');
+            return;
         }
 
         // Determine the target version
@@ -63,16 +65,33 @@ async function run() {
 
         const octokit = github.getOctokit(token);
 
-        // Get the latest release and bump the version
-        const latest_response = await (octokit.rest.repos.getLatestRelease(context.repo))
-        const latest = latest_response.data.name
+        // Get the latest release and bump the version, the API responds with
+        // "not found" if the repository has no (published) release yet
+        let latest_response;
+        try {
+            latest_response = await octokit.rest.repos.getLatestRelease(context.repo)
+        } catch (error) {
+            if (error.status !== 404) {
+                throw error;
+            }
+            core.info(`No release found...`);
+            core.setOutput('milestone', '-');
+            return;
+        }
+        // Prefer the release title, but fall back to the tag for untitled releases
+        const latest = latest_response.data.name || latest_response.data.tag_name
         core.debug(`Latest release: ${latest}`);
-        if (latest == '') {
+        if (!latest) {
             core.info(`No release found...`);
             core.setOutput('milestone', '-');
             return;
         }
         var version = bumpVersion(latest, target);
+        if (version === undefined) {
+            core.warning(`Latest release "${latest}" is not a version like v1.2.3, cannot determine the milestone`);
+            core.setOutput('milestone', '-');
+            return;
+        }
 
         // Try to get the milestones and check if we have the correct one
         const milestones = await(octokit.rest.issues.listMilestones(
@@ -106,12 +125,14 @@ async function run() {
 
         if (match.length > 1) {
             core.setFailed(`Ambiguous milestones for ` + version);
+            core.setOutput('milestone', '-');
+            return;
         }
 
         // Set the milestone
         const milestone = match[0]
         core.debug(`Updating milestone to ${milestone.title}...`);
-        octokit.rest.issues.update({
+        await octokit.rest.issues.update({
             ...context.repo,
             issue_number: pull_request.number,
             milestone: milestone.number
@@ -120,11 +141,28 @@ async function run() {
     } catch (error) {
         core.error(error)
         core.setFailed(error.message);
+        core.setOutput('milestone', '-');
     }
 }
 
+// Split a comma-separated label input into a list, tolerating spaces around
+// the separators, e.g. 'bug, documentation'.
+function getLabelList(name) {
+    return core.getInput(name)
+        .split(',')
+        .map(label => label.trim())
+        .filter(label => label !== '');
+}
+
+// Bump a version like v1.2.3 to the next bugfix, minor or major version. Any
+// suffix after the third component, e.g. v1.2.3-rc.1, is dropped. Returns
+// undefined if the input does not start with a three-component version.
 function bumpVersion(before, target) {
-    const version = before.replace(/^v/, '').split('.').map(x => parseInt(x, 10));
+    const match = before.match(/^v?(\d+)\.(\d+)\.(\d+)(?![.\d])/);
+    if (!match) {
+        return undefined;
+    }
+    const version = match.slice(1, 4).map(x => parseInt(x, 10));
 
     switch (target) {
         case 'bugfix':

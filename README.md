@@ -79,10 +79,14 @@ the *bugfix milestone*, all pull-requests with a `breaking` label to the
 majority of your pull-requests are bug-fixes or non-breaking features.
 
 The actual *bugfix*, *minor* and *major milestones* are determined based on the
-latest release. For example assuming your latest release is titled `v1.2.3` then
-the title of the *bugfix milestone* correspond to `v1.2.4`, the title of the
-*minor milestone* corresponds to `v1.3.0` and the title of the
-*major milestone* corresponds to `v2.0.0`.
+latest release, using its title or, for untitled releases, its tag. For example
+assuming your latest release is titled `v1.2.3` then the title of the
+*bugfix milestone* correspond to `v1.2.4`, the title of the *minor milestone*
+corresponds to `v1.3.0` and the title of the *major milestone* corresponds to
+`v2.0.0`. Anything after the version, e.g. `v1.2.3-rc.1`, is ignored. If the
+release does not start with a three-component version, the action emits a
+warning and does not assign a milestone. Repositories without any published
+release are skipped as well.
 
 In case the target milestone does not exist, the `fallback` milestone is used.
 For example, if the pull-request would be assigned to the *bugfix milestone*
@@ -130,3 +134,41 @@ we can sort the pull-requests to the right milestones in case the labels are
 set correctly. Please also note that without the `fallback` all pull-requests
 not matching any of the above are left untouched and will not be assigned to
 any milestone.
+
+## Building
+
+The action ships the bundled `dist/index.js`, so the dependencies do not have
+to be installed on the runner. After changing `index.js`, rebuild it with
+
+```shell
+npm install
+npm run build
+```
+
+and commit the result together with the source change. For pull-requests from
+branches of this repository, including Dependabot's, CI rebuilds `dist/` and
+commits it to the branch if it changed. For pull-requests from forks and for
+`main`, CI fails instead if `dist/` is out of date.
+
+The project is an ES module (`"type": "module"` in `package.json`), as the
+`@actions/*` dependencies are ESM-only and cannot be loaded from CommonJS.
+The build writes three files, **all of which have to be committed**:
+`dist/index.js`, `dist/licenses.txt` and a generated `dist/package.json`. The
+latter only contains `{"type": "module"}`, but without it the runner treats the
+bundle as CommonJS and the action fails at startup.
+
+## Testing
+
+The test suite runs the bundled action the same way the GitHub runner does, as
+a separate node process configured through environment variables, against a
+mock GitHub API. Nothing inside the action is stubbed, only the API it talks
+to. Run it with
+
+```shell
+npm test
+```
+
+Scenarios live in [`test/cases.js`](test/cases.js), one entry per pull-request
+situation. By default the tests run `dist/index.js`, the entry point
+`action.yml` actually uses. To check the sources instead, or any other bundle,
+pass the path: `node test/run.js index.js`.
